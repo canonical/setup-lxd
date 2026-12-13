@@ -17,6 +17,14 @@ inputs:
     default: 'lxdbr0'
     description: 'Comma-separated list of LXD bridges to allow through the firewall'
     required: false
+  retries:
+    default: '2'
+    description: 'Number of retries when installing or refreshing the LXD snap (0-99; 0 disables retries)'
+    required: false
+  timeout:
+    default: '5m'
+    description: 'Timeout for LXD snap operations during install or refresh (number with optional s/m/h/d suffix; 0 disables)'
+    required: false
 
 runs:
   using: "composite"
@@ -25,15 +33,51 @@ runs:
     - name: Install/refresh LXD snap
       shell: bash
       run: |
-        set -x
-        if snap list lxd 2> /dev/null; then
-          sudo snap refresh lxd --channel="${INPUTS_CHANNEL}" --cohort=+
-        else
-          sudo snap install lxd --channel="${INPUTS_CHANNEL}" --cohort=+
+        if [[ ! "${INPUTS_RETRIES}" =~ ^[[:digit:]]{1,2}$ ]]; then
+          printf 'Invalid retries value: %q\n' "${INPUTS_RETRIES}" >&2
+          exit 1
         fi
+        if [[ ! "${INPUTS_TIMEOUT}" =~ ^[[:digit:]]+(\.[[:digit:]]+)?[smhd]?$ ]]; then
+          printf 'Invalid timeout value: %q\n' "${INPUTS_TIMEOUT}" >&2
+          exit 1
+        fi
+        set -x
+        sudo timeout --kill-after=10s "${INPUTS_TIMEOUT}" snap wait system seed.loaded
+        max_attempts=$((10#${INPUTS_RETRIES} + 1))
+        for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+          if snap list lxd 2>/dev/null; then
+            action=refresh
+          else
+            action=install
+          fi
+
+          if sudo timeout -s INT --kill-after=10s "${INPUTS_TIMEOUT}" snap "${action}" lxd --channel="${INPUTS_CHANNEL}" --cohort=+; then
+            break
+          else
+            rc=$?
+          fi
+
+          if ((rc == 124 || rc == 137 || attempt < max_attempts)); then
+            mapfile -t changes < <(timeout --kill-after=10s 30s snap changes lxd 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^(Do|Doing|Wait|Abort|Undo|Undoing)$/ {print $1}')
+            if ((rc == 124 || rc == 137)); then
+              for id in "${changes[@]}"; do
+                sudo timeout --kill-after=10s 30s snap abort "${id}" || true
+              done
+            fi
+          fi
+          if ((attempt == max_attempts)); then
+            exit "${rc}"
+          fi
+          for id in "${changes[@]}"; do
+            timeout --kill-after=10s "${INPUTS_TIMEOUT}" snap watch "${id}" || true
+          done
+          sleep "$((attempt * 5))"
+        done
         sudo snap refresh --hold=24h lxd
       env:
         INPUTS_CHANNEL: ${{ inputs.channel }}
+        INPUTS_RETRIES: ${{ inputs.retries }}
+        INPUTS_TIMEOUT: ${{ inputs.timeout }}
 
     - name: Set up permissions for socket
       shell: bash

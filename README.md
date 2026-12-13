@@ -27,6 +27,17 @@ with:
 ```
 and then this action will install/refresh LXD from the specified channel.
 
+By default, snap install and refresh retry up to `2` times on failure with a
+`5m` timeout for snap operations. You can change both with `retries` (`0`-`99`,
+`0` disables retries) and `timeout` (number with optional `s`, `m`, `h`, or `d`
+suffix; `0` disables timeouts):
+```yaml
+uses: canonical/setup-lxd@main
+with:
+  retries: 3
+  timeout: 10m
+```
+
 If you require more control over LXD's initalisation, you can also specify the
 preseed input:
 ```yaml
